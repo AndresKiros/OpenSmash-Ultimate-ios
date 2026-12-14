@@ -28,6 +28,9 @@
 #include "gpu_menu.h"
 #include <dirent.h>
 #include <math.h>
+#ifndef SSBU_IOS
+#define SSBU_IOS 0
+#endif
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <sys/stat.h>
@@ -4725,6 +4728,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
         fprintf(stderr, "[gfx] %d-frame latency\n", latency);
     }
     dispatch_semaphore_wait(frames_free, DISPATCH_TIME_FOREVER);
+#if !SSBU_IOS   /* (iOS: a CAMetalLayer always waits for the display; ProMotion paces itself) */
     if (layer) {
         int sync = !(display_present_flags() & 0x200);   /* (VRR pacing: shown at once, as Direct3D's ALLOW_TEARING) */
         if (layer.displaySyncEnabled != sync) {
@@ -4734,6 +4738,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
             [CATransaction commit];
         }
     }
+#endif
     id<CAMetalDrawable> drawable = layer ? [layer nextDrawable] : nil;
     QueryPerformanceCounter(&p1);
     gfx_stat_present_ticks += (u64)(p1.QuadPart - p0.QuadPart);
@@ -4830,7 +4835,9 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
         }
         if (!layer) fprintf(stderr, "[gfx] no window to draw into: frames are drawn but not shown\n");
         queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
-        if (@available(macOS 13.3, *)) dev.shouldMaximizeConcurrentCompilation = YES;   /* (the compiler threads' compiles, side by side) */
+#if !SSBU_IOS
+        if (@available(macOS 13.3, *)) dev.shouldMaximizeConcurrentCompilation = YES;
+#endif   /* (the compiler threads' compiles, side by side) */
         NSError *err = nil;
         builtin = [dev newLibraryWithSource:@(BUILTIN_MSL) options:msl_options() error:&err];
         if (!builtin) {
@@ -4851,6 +4858,7 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
         if (scale == 0) {
             scale = 1;
             CGSize size = layer ? layer.drawableSize : CGSizeZero;
+#if !SSBU_IOS   /* (iOS: the screen is the window; 720p at most by default, for a phone's memory and heat) */
             if (layer && display_window_mode() != DISPLAY_WINDOWED) {
                 CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
                 if (mode) {
@@ -4858,11 +4866,15 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
                     CGDisplayModeRelease(mode);
                 }
             }
+#endif
             if (size.width >= 1 && size.height >= 1) {
                 unsigned fx, fy, fw, fh;
                 display_fit((unsigned)size.width, (unsigned)size.height, &fx, &fy, &fw, &fh);
                 scale = (float)fh / 1080.0f;
-                if (scale < 1) scale = 1;
+#if SSBU_IOS
+                if (scale > 2.0f / 3) scale = 2.0f / 3;
+#endif
+                if (scale < 1 && !SSBU_IOS) scale = 1;
                 if (scale > 4) scale = 4;
             }
         }
@@ -4882,11 +4894,15 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
             [CATransaction setDisableActions:YES];
             layer.device = dev;
             layer.maximumDrawableCount = latency >= 2 ? 3 : 2;
+#if !SSBU_IOS
             layer.displaySyncEnabled = YES;
+#endif
             layer.allowsNextDrawableTimeout = YES;
             [CATransaction commit];
         }
+#if !SSBU_IOS   /* (iOS: no tearing; every frame waits for the display) */
         display_set_tearing(1);   /* (displaySyncEnabled off: frames shown as soon as they are done) */
+#endif
         start_compilers();
         /* The prewarm compiles the disk cache's MSL while the game starts: Metal keeps what it
          * compiled in its own cache, so a cache that was compiled before takes a fraction of a

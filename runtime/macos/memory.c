@@ -33,6 +33,9 @@
  * is stale) must not be taken on the report's word in a host page shared with other data: the
  * bytes there tell. A 4 KiB decommit writes nothing: it zeroes through a second mapping of the
  * host page, which stays as it was. */
+#ifndef SSBU_IOS
+#define SSBU_IOS 0
+#endif
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -49,10 +52,22 @@
 #define HPAGE 0x4000ull                 /* a host page */
 #define GPAGE 0x1000ull                 /* a guest page */
 #define SUBPAGES (HPAGE / GPAGE)
+#if SSBU_IOS
+/* (iOS port: the window holds only guest [IOS_GUEST_LO, IOS_GUEST_HI), wherever iOS has room:
+ * WINDOW_BASE is its host address, fixed by rt_guest_window before any guest code runs) */
+#include "ios/ios_layout.h"
+void rt_set_membase(unsigned long long base);   /* (ios/membase.c) */
+static u64 window_base;
+#define WINDOW_BASE window_base
+#define WINDOW_SIZE (IOS_GUEST_HI - IOS_GUEST_LO)
+#define MOAT_BELOW IOS_MOAT
+#define MOAT_ABOVE IOS_MOAT
+#else
 #define WINDOW_BASE RT_MEMBASE
 #define WINDOW_SIZE (1ull << 39)
 #define MOAT_BELOW (64ull << 30)
 #define MOAT_ABOVE (512ull << 30)
+#endif
 #define TAG VM_MAKE_TAG(VM_MEMORY_APPLICATION_SPECIFIC_1)   /* (how vmmap shows the guest's memory) */
 
 static u64 round_down(u64 v, u64 to) { return v & ~(to - 1); }
@@ -101,6 +116,46 @@ int rt_guest_window(void) {
         fprintf(stderr, "[mem] this Mac's pages are %lu bytes, not 16 KiB: this build is for Apple silicon\n", (unsigned long)vm_page_size);
         return 0;
     }
+#if SSBU_IOS
+    {   /* Window and moats in one reservation anywhere; then the moats closed for good. Without
+         * room for the moats, the window alone. On failure, how much iOS would give, for the log. */
+        mach_vm_address_t a = 0;
+        u64 whole = MOAT_BELOW + WINDOW_SIZE + MOAT_ABOVE;
+        int moats = 1;
+        kern_return_t kr = mach_vm_map(mach_task_self(), &a, whole, HPAGE - 1, VM_FLAGS_ANYWHERE | TAG, MEMORY_OBJECT_NULL, 0, FALSE,
+                                       VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
+        if (kr != KERN_SUCCESS) {
+            moats = 0;
+            a = 0;
+            kr = mach_vm_map(mach_task_self(), &a, WINDOW_SIZE, HPAGE - 1, VM_FLAGS_ANYWHERE | TAG, MEMORY_OBJECT_NULL, 0, FALSE,
+                             VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
+        }
+        if (kr != KERN_SUCCESS) {
+            u64 lo = 0, hi = WINDOW_SIZE >> 30;   /* (GiB: the largest iOS grants, by halving) */
+            while (lo < hi) {
+                u64 mid = (lo + hi + 1) / 2;
+                mach_vm_address_t t = 0;
+                if (mach_vm_map(mach_task_self(), &t, mid << 30, 0, VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE,
+                                VM_PROT_NONE, VM_INHERIT_DEFAULT) == KERN_SUCCESS) { mach_vm_deallocate(mach_task_self(), t, mid << 30); lo = mid; }
+                else hi = mid - 1;
+            }
+            fprintf(stderr, "[mem] cannot reserve the guest's window (%llu GiB of address space): %s (%d); iOS grants %llu GiB at most "
+                    "- the app needs the extended-virtual-addressing entitlement\n", WINDOW_SIZE >> 30, mach_error_string(kr), kr, lo);
+            return 0;
+        }
+        if (moats) {
+            mach_vm_protect(mach_task_self(), a, MOAT_BELOW, TRUE, VM_PROT_NONE);
+            mach_vm_protect(mach_task_self(), a + MOAT_BELOW + WINDOW_SIZE, MOAT_ABOVE, TRUE, VM_PROT_NONE);
+            a += MOAT_BELOW;
+        } else fprintf(stderr, "[mem] warning: no guard around the guest's window\n");
+        window_base = a;
+        rt_set_membase(a - IOS_GUEST_LO);
+        fprintf(stderr, "[mem] guest window: guest [%#llx, %#llx) at host %#llx (%llu GiB)\n", IOS_GUEST_LO, IOS_GUEST_HI,
+                (unsigned long long)a, WINDOW_SIZE >> 30);
+        window_ready = 1;
+        return 1;
+    }
+#endif
     kern_return_t kr = reserve_fixed(WINDOW_BASE, WINDOW_SIZE, VM_PROT_READ | VM_PROT_WRITE);
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "[mem] cannot reserve the guest's address space [%#llx, %#llx) (512 GiB): %s (%d) - the system has put something there\n",

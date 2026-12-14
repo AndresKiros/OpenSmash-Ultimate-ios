@@ -453,6 +453,9 @@ static void query_memory(u64 info, u64 addr) {
     Region r = {0, 0, GM_FREE, 0};
     u64 end = ASPACE_BASE + ASPACE_SIZE, prev = 0;
     if (addr >= end) r = (Region){end, 0 - end, GM_INACCESSIBLE, 0};
+#if defined(SSBU_IOS) && SSBU_IOS
+    else if (addr < ASPACE_BASE) r = (Region){0, ASPACE_BASE, GM_INACCESSIBLE, 0};   /* (iOS: not backed) */
+#endif
     else {
         /* the first region ending above addr: the regions are sorted and apart, so their ends
          * are in order too (thousands of them, and C++ exceptions ask tens of thousands of

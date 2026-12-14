@@ -2371,9 +2371,11 @@ static void action(const Row *row)
 #else
         snprintf(cmd, sizeof cmd, "xdg-open '%s' >/dev/null 2>&1 &", pad_ini_path());
 #endif
+#ifndef SSBU_IOS   /* (iOS has no other window to open it in: Files shows the app's folder) */
         if (system(cmd))
         {
         }
+#endif
 #endif
         menu_toast("controllers.ini opened in another window (changes there count at the next start)");
         break;

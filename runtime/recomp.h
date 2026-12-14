@@ -128,6 +128,14 @@ int rt_plugin_patches_on(void);
  * the same everywhere. (Macros, which elsewhere add nothing: the files built at -O0 compile as
  * before.) */
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+/* (iOS port: the window lands where iOS has room, at start-up: runtime/ios/ios_layout.h) */
+extern const unsigned long long rt_membase;
+#define RT_MEMBASE rt_membase
+#define RT_HOST(a) ((void *)(uintptr_t)((u64)(a) + RT_MEMBASE))
+#elif defined(__APPLE__)
 #define RT_MEMBASE 0x10000000000ull
 #define RT_HOST(a) ((void *)(uintptr_t)((u64)(a) + RT_MEMBASE))
 #else

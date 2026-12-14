@@ -21,7 +21,14 @@ MIN_MACOS = "14.0"   # (Info.plist's LSMinimumSystemVersion says the same: tools
 # The oldest macOS SDK the runtime compiles with (Metal's math mode is macOS 15's; tools/mac/install_mac.py
 # checks the same). The Command Line Tools 16 and newer have it; on macOS 14 they need 14.5 or newer.
 MIN_SDK = (15, 0)
-SDL3_DIR = os.environ.get("SSBU_SDL3_DIR") or os.path.join(REPO, "deps", "SDL3")
+# iOS port: SSBU_IOS=sim builds for the iOS Simulator, SSBU_IOS=device for an iPhone (A16 and newer).
+IOS = os.environ.get("SSBU_IOS", "")
+if IOS not in ("", "sim", "device"):
+    raise SystemExit(f"SSBU_IOS is {IOS!r}: use sim or device")
+MIN_IOS = "17.4"   # (os_sync_wait_on_address: runtime/macos/platform.c)
+_SDL3_SLICE = {"sim": "ios-arm64_x86_64-simulator", "device": "ios-arm64"}.get(IOS)
+SDL3_DIR = os.environ.get("SSBU_SDL3_DIR") or (
+    os.path.join(REPO, "deps", "SDL3.xcframework", _SDL3_SLICE) if IOS else os.path.join(REPO, "deps", "SDL3"))
 SDL3_FRAMEWORK = os.path.join(SDL3_DIR, "SDL3.framework")
 MISSING_CLT = ("the Command Line Tools for Xcode are not installed: run  xcode-select --install  (Install "
                "OpenSmash.command does), or name a clang in SSBU_CLANG")
@@ -83,11 +90,12 @@ def _tool(name):
 if not _developer_dir() and not os.environ.get("SSBU_CLANG"):
     raise SystemExit(MISSING_CLT)
 CLANG = os.environ.get("SSBU_CLANG") or _tool("clang")
-SDK = os.environ.get("SDKROOT") or _xcrun("--show-sdk-path")
+SDK = os.environ.get("SDKROOT") or (_xcrun("--sdk", "iphonesimulator" if IOS == "sim" else "iphoneos", "--show-sdk-path")
+                                     if IOS else _xcrun("--show-sdk-path"))
 if not SDK or not os.path.isdir(SDK):
     raise SystemExit(f"the macOS SDK was not found: {MISSING_CLT}")
 SDK_VERSION = sdk_version(SDK)
-if SDK_VERSION and SDK_VERSION < MIN_SDK:
+if not IOS and SDK_VERSION and SDK_VERSION < MIN_SDK:
     raise SystemExit(old_sdk(SDK_VERSION, SDK))
 AR = _tool("ar")
 NM = _tool("nm")
@@ -99,8 +107,12 @@ CODESIGN = "/usr/bin/codesign"
 # check in every generated function that uses a stack array) and hidden symbols (a Mach-O
 # program otherwise exports every global: millions of f_* in its export trie). The unwind
 # tables stay: C++ exceptions pass through the generated C frames (runtime/recomp.h).
-TARGET = ["-arch", "arm64", f"-mmacosx-version-min={MIN_MACOS}", "-isysroot", SDK]
-CFLAGS = TARGET + ["-mcpu=apple-m1", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-stack-protector",
+if IOS:
+    TARGET = ["-target", f"arm64-apple-ios{MIN_IOS}" + ("-simulator" if IOS == "sim" else ""), "-isysroot", SDK]
+else:
+    TARGET = ["-arch", "arm64", f"-mmacosx-version-min={MIN_MACOS}", "-isysroot", SDK]
+CPU = "apple-a16" if IOS == "device" else "apple-m1"
+CFLAGS = TARGET + [f"-mcpu={CPU}", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-stack-protector",
                    "-fvisibility=hidden", "-w"]
 CXXFLAGS = ["-x", "c++", "-std=gnu++20", "-fexceptions"]
 OBJCFLAGS = ["-fobjc-arc"]

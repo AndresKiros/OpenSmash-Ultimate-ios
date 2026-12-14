@@ -46,7 +46,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)                          # (toolchain, also under a Python that keeps
 sys.path.insert(1, os.path.dirname(HERE))         # a script's folder off sys.path; codec_libs)
-from toolchain import (AR, CFLAGS, CLANG, CODESIGN, CXXFLAGS, MIN_MACOS, NM, REPO, RUNTIME, SDL3_DIR,  # noqa: E402
+from toolchain import (AR, CFLAGS, CLANG, CODESIGN, CXXFLAGS, IOS, MIN_IOS, MIN_MACOS, NM, REPO, RUNTIME, SDL3_DIR,  # noqa: E402
                        SDL3_FRAMEWORK, TARGET, compile_command, run, wrapped)
 import game_dll  # noqa: E402
 import localization  # noqa: E402
@@ -66,13 +66,17 @@ GAME_SOURCES = os.path.join(OBJ, "game_sources.tsv")
 GEN = os.path.join(OUT, "gen")
 APP = os.path.join(OUT, "OpenSmash.app")
 OLD_APP = "WindowSmash.app"   # (the app's name before the rename: removed when this one is made)
-EXE = os.path.join(APP, "Contents", "MacOS", "ssbu")
+EXE = os.path.join(APP, "ssbu") if IOS else os.path.join(APP, "Contents", "MacOS", "ssbu")   # (iOS apps are flat)
 BUNDLE_ID = "io.github.sno2207.windowsmash"
+IOS_BUNDLE_ID = os.environ.get("SSBU_IOS_BUNDLE_ID", "dev.opensmash.ios.windowsmash")
 ICON = os.path.join(REPO, "docs", "assets", "opensmash.ico")
 
 RUNTIME_INCLUDES = ["-I", os.path.join(RUNTIME, "macos", "include"), "-I", os.path.join(RUNTIME, "linux", "include"),
                     "-I", RUNTIME, "-I", GEN, "-F", SDL3_DIR, "-I", os.path.join(REPO, "third_party", "libvpx")]
 RUNTIME_DEFINES = ["-DSSBU_HAVE_OPUS", "-DSSBU_HAVE_VPX", "-DSSBU_HAVE_SDL3"]
+if IOS:   # (iOS port: runtime/ios/include's shims come before the SDK's headers)
+    RUNTIME_INCLUDES = ["-I", os.path.join(RUNTIME, "ios", "include")] + RUNTIME_INCLUDES
+    RUNTIME_DEFINES = RUNTIME_DEFINES + ["-DSSBU_IOS=1"]
 # runtime/*.c as on Linux, but for Direct3D 11 and its overlay: the Metal renderer (runtime/macos) instead
 # (its overlay draws the settings menu, gpu_menu.c, too)
 RUNTIME_PATTERN = r"(host|kernel|gpu\w*|hle\w*|ipc\w*|net\w*|debug_watchdog|debug_perf_session)\.c"
@@ -82,6 +86,10 @@ RUNTIME_LEFT_OUT = ("gpu_d3d11.c", "gpu_overlay.c", "gpu_backend.c", "gpu_window
 LINUX_PARTS = ("win32.c", "upnp.c", "eh.cpp")   # (runtime/linux: the Win32 calls on POSIX, UPnP, C++ landing sites)
 MAC_SOURCES = (".c", ".m", ".cpp", ".S")
 FRAMEWORKS = ("SDL3", "Metal", "QuartzCore", "AppKit", "Foundation", "CoreFoundation", "IOKit", "CoreGraphics")
+# iOS port: runtime/ios/window.m instead of macos/window.m; UIKit instead of AppKit and IOKit
+IOS_LEFT_OUT = ("window.m",)
+if IOS:
+    FRAMEWORKS = ("SDL3", "Metal", "QuartzCore", "UIKit", "Foundation", "CoreFoundation", "CoreGraphics")
 # --game-dll (tools/game_dll.py): the game's modules in LIBRARY, which the program's runtime, compiled to
 # (game_dll.DEFINE), loads. Then a guest C++ exception the runtime throws (linux/eh.cpp) is caught by a
 # landing site in the library, and on arm64 the type_info of a type with hidden visibility is matched by
@@ -420,7 +428,9 @@ def overlay_font():
     if not needs(header, tool_src, os.path.join(REPO, "runtime", "ui_catalog.generated.h")) and overlay_font_sized(header):
         return
     tool = os.path.join(GEN, "make_overlay_font")
-    code, out = run([CLANG, *TARGET, "-O1", "-fobjc-arc", "-w", tool_src, "-o", tool,
+    host = ["-arch", "arm64", f"-mmacosx-version-min={MIN_MACOS}", "-isysroot",   # (a tool run here: always the Mac's)
+            subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()] if IOS else TARGET
+    code, out = run([CLANG, *host, "-O1", "-fobjc-arc", "-w", tool_src, "-o", tool,
                      "-framework", "CoreText", "-framework", "CoreGraphics", "-framework", "Foundation"])
     if not code:
         r = subprocess.run([tool, header], capture_output=True, text=True)
@@ -503,9 +513,11 @@ def runtime_sources():
     own = [os.path.join(RUNTIME, n) for n in listing(RUNTIME)
            if re.fullmatch(RUNTIME_PATTERN, n) and n not in RUNTIME_LEFT_OUT]
     linux = [os.path.join(RUNTIME, "linux", n) for n in LINUX_PARTS]
-    mac = [os.path.join(RUNTIME, "macos", n) for n in listing(os.path.join(RUNTIME, "macos"), MAC_SOURCES)]
-    return list(zip(own + linux + mac, object_names(own, rt_out) + object_names(linux, os.path.join(rt_out, "linux"))
-                    + object_names(mac, os.path.join(rt_out, "macos"))))
+    mac = [os.path.join(RUNTIME, "macos", n) for n in listing(os.path.join(RUNTIME, "macos"), MAC_SOURCES)
+           if not (IOS and n in IOS_LEFT_OUT)]
+    ios = [os.path.join(RUNTIME, "ios", n) for n in listing(os.path.join(RUNTIME, "ios"), MAC_SOURCES)] if IOS else []
+    return list(zip(own + linux + mac + ios, object_names(own, rt_out) + object_names(linux, os.path.join(rt_out, "linux"))
+                    + object_names(mac, os.path.join(rt_out, "macos")) + object_names(ios, os.path.join(rt_out, "ios"))))
 
 
 def runtime_headers():
@@ -664,6 +676,36 @@ def info_plist(version=None):
     }
 
 
+def ios_info_plist(version=None):
+    """(iOS port) The app's Info.plist on iOS: full screen, landscape, its Documents folder shown in
+    the Files app (where the game's files go: runtime/host.c ios_paths), controllers welcome."""
+    return {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "WindowSmash",
+        "CFBundleExecutable": "ssbu",
+        "CFBundleIdentifier": IOS_BUNDLE_ID,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "WindowSmash",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version or "1.0",
+        "CFBundleVersion": version or "1.0",
+        "CFBundleSupportedPlatforms": ["iPhoneSimulator" if IOS == "sim" else "iPhoneOS"],
+        "MinimumOSVersion": MIN_IOS,
+        "UIDeviceFamily": [1, 2],
+        "UIRequiresFullScreen": True,
+        "UIStatusBarHidden": True,
+        "UILaunchScreen": {"UIColorName": "", "UIImageRespectsSafeAreaInsets": False},
+        "UISupportedInterfaceOrientations": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
+        "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
+        "UIFileSharingEnabled": True,
+        "LSSupportsOpeningDocumentsInPlace": True,
+        "UIApplicationSupportsIndirectInputEvents": True,
+        "GCSupportsControllerUserInteraction": True,
+        "GCSupportedGameControllers": [{"ProfileName": "ExtendedGamepad"}],
+        "NSLocalNetworkUsageDescription": "WindowSmash finds the players of local and online matches on your network.",
+    }
+
+
 def tree_version():
     """The game version of the tree (version.txt's first line, e.g. 13.0.5), or None."""
     try:
@@ -677,7 +719,7 @@ def tree_version():
 def copy_sdl3():
     """Contents/Frameworks/SDL3.framework: a copy of deps/SDL3's (ditto keeps its links), made
     again when that one changes."""
-    dst = os.path.join(APP, "Contents", "Frameworks", "SDL3.framework")
+    dst = os.path.join(APP, "Frameworks", "SDL3.framework") if IOS else os.path.join(APP, "Contents", "Frameworks", "SDL3.framework")
     lib, copied = os.path.join(SDL3_FRAMEWORK, "SDL3"), os.path.join(dst, "SDL3")
     if os.path.isfile(copied) and os.path.getsize(copied) == os.path.getsize(lib) and \
             int(os.path.getmtime(copied)) == int(os.path.getmtime(lib)):
@@ -694,6 +736,8 @@ def copy_sdl3():
 def bundle():
     """The rest of the app around the program: Info.plist, SDL3.framework, the icon; then the
     whole signed (ad hoc: no identity), as macOS runs nothing unsigned on Apple silicon."""
+    if IOS:
+        return ios_bundle()
     contents = os.path.join(APP, "Contents")
     os.makedirs(os.path.join(contents, "Resources"), exist_ok=True)
     plist = plistlib.dumps(info_plist(tree_version()), fmt=plistlib.FMT_XML, sort_keys=True)
@@ -713,6 +757,35 @@ def bundle():
         print(f"could not sign {APP}:\n{(r.stdout + r.stderr)[:2000]}")
         return False
     os.utime(APP)   # (Finder and Launch Services read the app again)
+    return True
+
+
+def ios_bundle():
+    """(iOS port) The iOS app: Info.plist and SDL3.framework beside the program, then signed. For the
+    Simulator ad hoc; for an iPhone with SSBU_IOS_IDENTITY (a codesigning identity) and
+    SSBU_IOS_PROFILE (its provisioning profile, which the entitlements must match), with
+    tools/mac/ios.entitlements - the extended address space and the larger memory limit."""
+    plist = plistlib.dumps(ios_info_plist(tree_version()), fmt=plistlib.FMT_BINARY, sort_keys=True)
+    with open(os.path.join(APP, "Info.plist"), "wb") as f:
+        f.write(plist)
+    with open(os.path.join(APP, "PkgInfo"), "w", newline="") as f:
+        f.write("APPL????")
+    if not copy_sdl3():
+        return False
+    identity, profile = os.environ.get("SSBU_IOS_IDENTITY", "-"), os.environ.get("SSBU_IOS_PROFILE")
+    if IOS == "device" and profile:
+        shutil.copyfile(profile, os.path.join(APP, "embedded.mobileprovision"))
+    entitlements = os.environ.get("SSBU_IOS_ENTITLEMENTS") or os.path.join(HERE, "ios.entitlements")
+    fw = os.path.join(APP, "Frameworks", "SDL3.framework")
+    steps = [[CODESIGN, "--force", "--sign", identity, fw],
+             [CODESIGN, "--force", "--sign", identity, *(["--entitlements", entitlements] if IOS == "device" else []), APP]]
+    for cmd in steps:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            print(f"could not sign {cmd[-1]}:\n{(r.stdout + r.stderr)[:2000]}")
+            return False
+    if IOS == "device" and identity == "-":
+        print("(signed ad hoc: an iPhone will not run it - set SSBU_IOS_IDENTITY and SSBU_IOS_PROFILE)")
     return True
 
 
@@ -751,7 +824,7 @@ def link():
     t0 = time.time()
     frameworks = [a for fw in FRAMEWORKS for a in ("-framework", fw)]
     code, out = run([CLANG, *TARGET, "-Xlinker", "-filelist", "-Xlinker", filelist, "-o", partial, *libs,
-                     "-F", SDL3_DIR, *frameworks, "-lc++", "-Wl,-rpath,@executable_path/../Frameworks",
+                     "-F", SDL3_DIR, *frameworks, "-lc++", "-Wl,-rpath,@executable_path/" + ("Frameworks" if IOS else "../Frameworks"),
                      "-Wl,-no_deduplicate"])
     if code:
         print("link failed\n" + "\n".join(link_errors(out))[:6000])

@@ -29,6 +29,9 @@ char rt_romfs_warning[320];   /* (hle_fs.c fills it: unconfirmed game data, for 
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
+#if defined(SSBU_IOS) && SSBU_IOS
+#include <SDL3/SDL_main.h>   /* (iOS port: SDL's main starts UIKit, then calls this one, which never returns) */
+#endif
 #include <unistd.h>
 #endif
 
@@ -2343,7 +2346,37 @@ static DWORD WINAPI status_thread(LPVOID unused) {
  * dump/modules is the one, and (without SSBU_CWD) the port's root - the nearest folder up from
  * the tree with tools/recomp.py - the working folder, where reports/ goes as everywhere. *dir
  * and *options: the directory, and where options start. */
+#if defined(SSBU_IOS) && SSBU_IOS
+/* iOS port: the app's Documents folder (the Files app shows it, as "WindowSmash" On My iPhone)
+ * is the working folder - reports/, config/ and the log, ssbu.log, go there - and holds the
+ * game: Documents/dump/modules, else a dump/modules inside the app itself. */
+static char ios_docs[PATH_MAX], ios_log[PATH_MAX + 16], ios_modules[PATH_MAX + 32];
+static void ios_paths(int argc, char **argv, const char **dir, int *options) {
+    const char *home = getenv("HOME");
+    snprintf(ios_docs, sizeof ios_docs, "%s/Documents", home && *home ? home : ".");
+    mkdir(ios_docs, 0755);
+    snprintf(ios_log, sizeof ios_log, "%s/ssbu.log", ios_docs);
+    if (!getenv("SSBU_LOG")) setenv("SSBU_LOG", ios_log, 1);
+    if (!getenv("SSBU_CWD")) setenv("SSBU_CWD", ios_docs, 1);
+    if (argc >= 2 && argv[1][0] != '-') return;
+    struct stat st;
+    snprintf(ios_modules, sizeof ios_modules, "%s/dump/modules", ios_docs);
+    if (stat(ios_modules, &st)) {
+        char app[PATH_MAX];
+        snprintf(app, sizeof app, "%s", rt_exe_path());
+        char *slash = strrchr(app, '/');
+        if (slash) *slash = 0;
+        snprintf(ios_modules, sizeof ios_modules, "%s/dump/modules", app);
+    }
+    *dir = ios_modules;
+    *options = 1;
+}
+#endif
+
 static void mac_start(int argc, char **argv, const char **dir, int *options) {
+#if defined(SSBU_IOS) && SSBU_IOS
+    ios_paths(argc, argv, dir, options);
+#endif
     /* (the log first, so that a window that cannot be had is told there: started from Finder
      * or `open`, stderr goes nowhere) */
     const char *log = getenv("SSBU_LOG"), *cwd = getenv("SSBU_CWD");
@@ -2354,7 +2387,11 @@ static void mac_start(int argc, char **argv, const char **dir, int *options) {
         else log_failed = errno;
     }
     if (!rt_guest_window()) {
+#if defined(SSBU_IOS) && SSBU_IOS
+        fprintf(stderr, "cannot reserve the guest's memory: see above\n");
+#else
         fprintf(stderr, "cannot reserve the guest's memory (512 GiB of address space at %#llx): see above\n", RT_MEMBASE);
+#endif
         ExitProcess(2);
     }
     if (log_failed) fprintf(stderr, "[boot] cannot write the log %s (errno %d)\n", log, log_failed);
@@ -2369,6 +2406,9 @@ static void mac_start(int argc, char **argv, const char **dir, int *options) {
     }
     if (cwd && *cwd && chdir(cwd)) fprintf(stderr, "[boot] cannot work in %s (errno %d)\n", cwd, errno);
     if (argc >= 2 && argv[1][0] != '-') return;
+#if defined(SSBU_IOS) && SSBU_IOS
+    return;   /* (ios_paths found the game) */
+#endif
     static char tree[PATH_MAX], modules[PATH_MAX + 16];
     snprintf(tree, sizeof tree, "%s", rt_exe_path());
     char *slash;
