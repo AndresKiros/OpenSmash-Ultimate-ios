@@ -2361,6 +2361,11 @@ static void ios_paths(int argc, char **argv, const char **dir, int *options) {
     snprintf(ios_log, sizeof ios_log, "%s/ssbu.log", ios_docs);
     if (!getenv("SSBU_LOG")) setenv("SSBU_LOG", ios_log, 1);
     if (!getenv("SSBU_CWD")) setenv("SSBU_CWD", ios_docs, 1);
+    /* (the official lobbies' sign-in ticket, which the OpenSmash launcher writes on a computer - build/cache/
+     * online_pass.txt - copied here with the Files app or Finder; read again at each join, net_relay.c) */
+    static char ios_ticket[PATH_MAX + 32];
+    snprintf(ios_ticket, sizeof ios_ticket, "%s/online_pass.txt", ios_docs);
+    if (!getenv("SSBU_ONLINE_TICKET_FILE")) setenv("SSBU_ONLINE_TICKET_FILE", ios_ticket, 1);
     if (argc >= 2 && argv[1][0] != '-') return;
     struct stat st;
     snprintf(ios_modules, sizeof ios_modules, "%s/dump/modules", ios_docs);

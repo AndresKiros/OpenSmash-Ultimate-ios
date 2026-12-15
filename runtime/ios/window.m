@@ -16,6 +16,8 @@
  *                   console's positions (hle_pad.c's positional layout)
  *   above it        ZR (shield) and R (grab)
  *   top centre      + (pause / menus)
+ *   top left corner a double tap opens the settings menu (gpu_menu.c), as Esc or a controller's
+ *                   Home button does; touches there never move the stick
  * They hide while a controller other than the virtual one is connected, and come back when it
  * goes. Touches also drive the settings menu (gpu_menu.c) while it is open: a tap is a click.
  *
@@ -192,6 +194,7 @@ enum { NO_AXIS = -1 };
     CFTimeInterval stick_started;
     NSMapTable<UITouch *, NSNumber *> *held;   /* touch -> button index */
     int pressed[8];
+    CFTimeInterval corner_tapped;   /* when the top left corner was last tapped (a second tap soon after: the menu) */
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -286,10 +289,21 @@ enum { NO_AXIS = -1 };
     return YES;
 }
 
+/* The top left corner, where a double tap opens the settings menu. */
+- (BOOL)inCorner:(CGPoint)p {
+    UIEdgeInsets safe = self.safeAreaInsets;
+    return p.x < safe.left + 110 && p.y < safe.top + 90;
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
         if ([self menuTouch:t began:YES]) continue;
         CGPoint p = [t locationInView:self];
+        if ([self inCorner:p]) {
+            if (t.timestamp - corner_tapped < 0.35) { corner_tapped = 0; menu_key(MENU_KEY_ESC); }
+            else corner_tapped = t.timestamp;
+            continue;
+        }
         int b = [self buttonAt:p];
         if (b >= 0) { [held setObject:@(b) forKey:t]; [self set:b down:1]; continue; }
         if (!stick_touch && p.x < self.bounds.size.width * 0.45) {

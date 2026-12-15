@@ -38,6 +38,9 @@ void settings_args(int argc, char **argv) {
 }
 
 int settings_online(void) {
+#if defined(SSBU_IOS) && SSBU_IOS
+    return 1;   /* (iOS port: the app is the launcher too - started online, as Play SSBU starts the game) */
+#endif
     if (!args_seen) {   /* (asked before main read its arguments - hle_rb_core.c's constructor: rollback on by
                          * default online, net_rollback_default): --online as a word of the command line itself */
 #ifdef _WIN32
