@@ -55,6 +55,7 @@ typedef struct PadInfo {
     char unit[100];            /* its own unit (serial:/path:, else its GUID), the same whether a twin is plugged in or not */
     char pin[100];             /* what [players] names it: its GUID, or serial:<serial> / path:<hash> when another pad has the same GUID */
     int layout, deadzone, rumble, trigger;    /* layout 0 positional, 1 labels */
+    int style;                                /* plays as: 0 auto, 1 Pro Controller, 2 GameCube controller (style =) */
     int stick_taunts;                         /* the left stick's directions press the D-pad's buttons */
     int dpad_moves;                           /* the D-pad drives the left stick */
     char map[16][40];

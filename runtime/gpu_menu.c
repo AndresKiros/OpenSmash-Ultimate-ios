@@ -229,7 +229,7 @@ enum { K_INFO, K_CHOICE, K_ACTION, K_TEXT };
 enum { W_NONE, W_NOW, W_RESTART };
 enum {
     R_NONE, R_WINDOW, R_PACING, R_LATENCY, R_CURSOR, R_OVERLAY, R_SIZE, R_SCALE, R_ASPECT, R_VIEW, R_TIMER, R_GPU,
-    R_PAD_LAYOUT, R_PAD_DEADZONE, R_PAD_RUMBLE, R_PAD_TRIGGER, R_PAD_DPAD, R_PAD_STICKTAUNT, R_PAD_REMAP, R_PAD_TEST, R_PAD_RESET,
+    R_PAD_LAYOUT, R_PAD_STYLE, R_PAD_DEADZONE, R_PAD_RUMBLE, R_PAD_TRIGGER, R_PAD_DPAD, R_PAD_STICKTAUNT, R_PAD_REMAP, R_PAD_TEST, R_PAD_RESET,
     R_PAD_STICKS, R_PAD_RECAL, R_STICKS_BACK, R_PAD_RUMBLEPAGE, R_PAD_INPUTS, R_RUMBLE_BACK, R_INPUTS_BACK, R_CUSTOM_BACK,
     R_RUMBLE, R_GC_SWITCH, R_KEYBOARD, R_BACKGROUND, R_PADS_FILE,
     R_NET_STATUS, R_NET_COPY_CODE, R_NET_MODE, R_NET_CODE, R_NET_SERVER, R_NET_NAME, R_NET_DIRECT, R_NET_PROTOCOL,
@@ -1220,6 +1220,11 @@ static void build(void)
             r = add(R_PAD_LAYOUT, K_CHOICE, W_NOW, "Face buttons",
                     "By position: as on a Switch pad, the right button is A. By label: the letter printed on the pad (an Xbox pad's A is A; PlayStation pads stay by position).");
             snprintf(r->value, sizeof r->value, "%s", pad->layout ? "by label" : "by position");
+            r = add(R_PAD_STYLE, K_CHOICE, W_NOW, "Plays as",
+                    "Which controller the game sees. GameCube: the game's GameCube controls (L and R are the triggers, the bumpers Z; "
+                    "buttons by their letters), as a GameCube adapter on a Switch. Pro Controller: the Switch's. Auto: GameCube "
+                    "controllers as GameCube controllers, every other pad as a Pro Controller.");
+            snprintf(r->value, sizeof r->value, "%s", pad->style == 2 ? "GameCube" : pad->style == 1 ? "Pro Controller" : "Auto");
             add(R_PAD_REMAP, K_ACTION, W_NOW, "Buttons...", "Which control on this pad is each of the game's buttons.");
             add(R_PAD_STICKS, K_ACTION, W_NONE, "Sticks...", "Stick scaling and calibration, the dead zone and stick taunts.");
             add(R_PAD_RUMBLEPAGE, K_ACTION, W_NONE, "Rumble...", "Rumble on or off, its strength for this controller, and a test.");
@@ -1982,6 +1987,13 @@ static void change(const Row *row, int dir)
         if (pad)
             set_pad(pad, "layout", pad->layout ? "positional" : "labels");
         break;
+    case R_PAD_STYLE:
+        if (pad)
+        {
+            static const char *const STYLES[] = {"auto", "pro", "gamecube"};
+            set_pad(pad, "style", STYLES[cycle(pad->style >= 0 && pad->style <= 2 ? pad->style : 0, 3, dir)]);
+        }
+        break;
     case R_PAD_DEADZONE:
         if (pad)
         {
@@ -2127,7 +2139,7 @@ static void do_reset(int what)
     {
         if (!pad)
             return;
-        static const char *const KEYS[] = {"layout", "deadzone", "rumble", "trigger_threshold", "dpad_moves", "stick_taunts"};
+        static const char *const KEYS[] = {"layout", "style", "deadzone", "rumble", "trigger_threshold", "dpad_moves", "stick_taunts"};
         for (u32 i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
             settings_ini_set(pad_ini_path(), section, KEYS[i], NULL);
         for (int b = 0; b < 16; b++)

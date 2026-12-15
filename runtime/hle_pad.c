@@ -907,6 +907,7 @@ typedef struct Dev {
     int deadzone, rumble, trigger, layout;
     int outer, invert, dpad_moves, stick_taunts;   /* (DevCfg's) */
     int gc;                       /* plays as a GameCube controller */
+    int style;                    /* its style as chosen (0 auto, 1 pro, 2 gamecube): the settings menu shows it */
     int labels[4], has_labels;    /* the letters on its face buttons (dev_configure) */
     char section[96];             /* the [device ...] it takes settings from ("" = only default) */
     Mapping map;
@@ -1007,6 +1008,7 @@ static void dev_configure(Dev *d, const int labels[4]) {
         if (layers[l]->rumble >= 0) d->rumble = layers[l]->rumble;
         if (layers[l]->trigger >= 0) d->trigger = layers[l]->trigger;
     }
+    d->style = style;
     /* (issue #153: a GameCube stick's dashes came out uneven with no dead zone and the whole travel; testers measured
      * missed dashes 12 % -> 1 % with ssbu-recomp's 10 / 98. A GameCube pad gets those unless its own section sets them;
      * [general]'s 0 / 100 - the file's defaults - don't count as a choice for it) */
@@ -1245,6 +1247,7 @@ static void dev_info(const Dev *d, const Raw *raw, PadInfo *o) {
         else snprintf(o->unit, sizeof o->unit, "%s", d->guid);
     }
     snprintf(o->section, sizeof o->section, "%s", d->section);
+    o->style = d->style;
     o->layout = d->layout; o->deadzone = d->deadzone; o->rumble = d->rumble; o->trigger = d->trigger; o->dpad_moves = d->dpad_moves; o->stick_taunts = d->stick_taunts;
     o->xinput = d->xinput >= 0;
     for (int b = 0; b < 16; b++) {
