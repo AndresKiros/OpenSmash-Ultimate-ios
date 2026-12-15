@@ -274,6 +274,9 @@ static void ticket_refresh(void) {
  * no launcher at all, and "sign in in the launcher" cannot be done there. */
 static volatile LONG no_ticket;
 static const char *no_ticket_hint(void) {
+#if defined(SSBU_IOS) && SSBU_IOS
+    return "SIGN IN: double-tap the top left corner, Online > Account, then join again";   /* (iOS port: ios/account.m) */
+#endif
     const char *lv = getenv("OPENSMASH_LAUNCHER_VERSION"), *f = getenv("SSBU_ONLINE_TICKET_FILE");
     if ((lv && *lv) || (f && *f)) return "SIGN IN in the OpenSmash launcher, then join again";
 #ifdef _WIN32
