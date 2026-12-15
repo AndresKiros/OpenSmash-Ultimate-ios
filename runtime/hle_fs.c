@@ -175,8 +175,26 @@ static void rom_aes_ctr(const RomCrypt *c, u64 pos, u8 *p, u64 n) { (void)c; (vo
 #endif
 
 /* pread_all of a RomFS source, with what romfs.crypt says is encrypted of it decrypted. */
+/* A source in parts: <file>.part0, <file>.part1, ... beside where romfs.cfg names it, read as the one file
+ * they were cut from (tools/split_romfs.py). For an iPhone: Xcode's copy to an app (devicectl) fails on a
+ * file over 4 GB, and the game's own file is 14.5 GB. The parts, when there are any, win over the file. */
+#define ROM_PARTS 32
+static struct { u32 n; HANDLE h[ROM_PARTS]; u64 size[ROM_PARTS]; } rom_split[ROM_SOURCES + 1];
+
+static int rom_split_read(u32 src, u64 offset, void *buf, u64 size) {
+    u8 *p = buf;
+    for (u32 i = 0; size && i < rom_split[src].n; i++) {
+        u64 part = rom_split[src].size[i];
+        if (offset >= part) { offset -= part; continue; }
+        u64 n = part - offset < size ? part - offset : size;
+        if (!pread_all(rom_split[src].h[i], offset, p, n)) return 0;
+        p += n; size -= n; offset = 0;
+    }
+    return size == 0;
+}
+
 static int rom_src_read(u32 src, HANDLE h, u64 offset, void *buf, u64 size) {
-    if (!pread_all(h, offset, buf, size)) return 0;
+    if (rom_split[src].n ? !rom_split_read(src, offset, buf, size) : !pread_all(h, offset, buf, size)) return 0;
     for (u32 k = 0; k < rom_crypt[src].n; k++) {
         const RomCrypt *c = &rom_crypt[src].v[k];
         u64 lo = offset > c->from ? offset : c->from, hi = offset + size < c->to ? offset + size : c->to;
@@ -260,20 +278,50 @@ static int rom_read(u64 at, void *buf, u64 size) {
     return 1;
 }
 
+/* (the folder was moved or copied: romfs.cfg names its own files by their old full path. A file inside the
+ * old dump folder is looked for in this one's - "cannot find the path" after a move, 2026-11-03's report)
+ * Where `path` would be in this folder, or 0 when it is not one of the dump folder's own modules files. */
+static int rom_moved_path(const char *path, char *moved, size_t cap) {
+    const char *rest = NULL;
+    for (const char *s = path; (s = strstr(s, "dump")) != NULL; s += 4)
+        if ((s == path || s[-1] == '/' || s[-1] == '\\') && (s[4] == '/' || s[4] == '\\')) rest = s + 5;   /* (the last dump folder named) */
+    if (!rest || _strnicmp(rest, "modules", 7) || (rest[7] != '/' && rest[7] != '\\')) return 0;   /* (only this folder's own dump/modules files: the game's files elsewhere are not guessed) */
+    snprintf(moved, cap, "%s/../%s", rt_data_dir, rest);
+    return 1;
+}
+
+/* Source `src` from its parts (rom_split), if <path>.part0 is there or where the folder moved to: 1 then. */
+static int rom_split_open(u32 src, const char *path) {
+    char base[1100], part[1120];
+    for (int moved = 0; moved < 2; moved++) {
+        if (!moved) snprintf(base, sizeof base, "%s", path);
+        else if (!rom_moved_path(path, base, sizeof base)) return 0;
+        u32 n = 0;
+        u64 total = 0;
+        for (; n < ROM_PARTS; n++) {
+            snprintf(part, sizeof part, "%s.part%u", base, n);
+            HANDLE h = CreateFileA(part, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+            if (h == INVALID_HANDLE_VALUE) break;
+            LARGE_INTEGER size;
+            if (!GetFileSizeEx(h, &size)) rt_fatal("cannot read the size of %s", part);
+            rom_split[src].h[n] = h;
+            rom_split[src].size[n] = (u64)size.QuadPart;
+            total += (u64)size.QuadPart;
+        }
+        if (!n) continue;
+        rom_split[src].n = n;
+        fprintf(stderr, "[fs] %s: read from its %u parts, %s.part0... (%llu bytes)\n", path, n, base, (unsigned long long)total);
+        return 1;
+    }
+    return 0;
+}
+
 static HANDLE rom_file_open(const char *path) {
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        /* (the folder was moved or copied: romfs.cfg names its own files by their old full path. A file inside the
-         * old dump folder is looked for in this one's - "cannot find the path" after a move, 2026-11-03's report) */
-        const char *rest = NULL;
-        for (const char *s = path; (s = strstr(s, "dump")) != NULL; s += 4)
-            if ((s == path || s[-1] == '/' || s[-1] == '\\') && (s[4] == '/' || s[4] == '\\')) rest = s + 5;   /* (the last dump folder named) */
-        if (rest && !_strnicmp(rest, "modules", 7) && (rest[7] == '/' || rest[7] == '\\')) {   /* (only this folder's own dump\modules files: the game's files elsewhere are not guessed) */
-            char moved[1100];
-            snprintf(moved, sizeof moved, "%s/../%s", rt_data_dir, rest);
-            h = CreateFileA(moved, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
-            if (h != INVALID_HANDLE_VALUE) fprintf(stderr, "[fs] romfs.cfg names %s, which is not there: using %s (the folder was moved)\n", path, moved);
-        }
+    char moved[1100];
+    if (h == INVALID_HANDLE_VALUE && rom_moved_path(path, moved, sizeof moved)) {
+        h = CreateFileA(moved, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+        if (h != INVALID_HANDLE_VALUE) fprintf(stderr, "[fs] romfs.cfg names %s, which is not there: using %s (the folder was moved)\n", path, moved);
     }
     if (h == INVALID_HANDLE_VALUE) rt_fatal("cannot open the game's RomFS at %s (moved the folder to another PC? run the installer there once)", path);
     return h;
@@ -317,7 +365,11 @@ static void rom_open(void) {
         u32 n = 0;
         while (n < ROM_SOURCES && fgets(path, sizeof path, f)) {
             path[strcspn(path, "\r\n")] = 0;
-            if (path[0]) { snprintf(rom_paths[n], sizeof rom_paths[n], "%s", path); rom.sources[n++] = rom_file_open(path); }
+            if (path[0]) {
+                snprintf(rom_paths[n], sizeof rom_paths[n], "%s", path);
+                rom.sources[n] = rom_split_open(n, path) ? rom_split[n].h[0] : rom_file_open(path);
+                n++;
+            }
         }
         rom_crypt_open();
         HANDLE m = rom_file_open(map);

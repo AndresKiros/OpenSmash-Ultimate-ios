@@ -684,11 +684,11 @@ def ios_info_plist(version=None):
     the Files app (where the game's files go: runtime/host.c ios_paths), controllers welcome."""
     return {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "WindowSmash",
+        "CFBundleDisplayName": "OpenSmash",
         "CFBundleExecutable": "ssbu",
         "CFBundleIdentifier": IOS_BUNDLE_ID,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "WindowSmash",
+        "CFBundleName": "OpenSmash",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version or "1.0",
         "CFBundleVersion": version or "1.0",
@@ -705,8 +705,30 @@ def ios_info_plist(version=None):
         "UIApplicationSupportsIndirectInputEvents": True,
         "GCSupportsControllerUserInteraction": True,
         "GCSupportedGameControllers": [{"ProfileName": "ExtendedGamepad"}],
-        "NSLocalNetworkUsageDescription": "WindowSmash finds the players of local and online matches on your network.",
+        "NSLocalNetworkUsageDescription": "OpenSmash finds the players of local and online matches on your network.",
+        **({"CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"], "CFBundleIconName": "AppIcon"}},
+            "CFBundleIcons~ipad": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"],
+                                                           "CFBundleIconName": "AppIcon"}}}
+           if os.environ.get("SSBU_IOS_ICON") else {}),
     }
+
+
+def ios_icon():
+    """(iOS port) SSBU_IOS_ICON, a square picture (any format sips reads), as the app's icon files beside the
+    program: none without it. The picture is the builder's own and stays out of the repository."""
+    src = os.environ.get("SSBU_IOS_ICON")
+    if not src:
+        return True
+    if not os.path.isfile(src):
+        print(f"SSBU_IOS_ICON: no such file {src}")
+        return False
+    for name, px in (("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152)):
+        r = subprocess.run(["sips", "-s", "format", "png", "-z", str(px), str(px), src, "--out", os.path.join(APP, name)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(f"could not make the icon {name}: {(r.stdout + r.stderr)[:500]}")
+            return False
+    return True
 
 
 def tree_version():
@@ -773,7 +795,7 @@ def ios_bundle():
         f.write(plist)
     with open(os.path.join(APP, "PkgInfo"), "w", newline="") as f:
         f.write("APPL????")
-    if not copy_sdl3():
+    if not copy_sdl3() or not ios_icon():
         return False
     identity, profile = os.environ.get("SSBU_IOS_IDENTITY", "-"), os.environ.get("SSBU_IOS_PROFILE")
     if IOS == "device" and profile:
