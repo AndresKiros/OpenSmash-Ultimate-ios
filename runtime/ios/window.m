@@ -34,6 +34,7 @@
 #include <time.h>
 
 #include "../display.h"
+#include "account.h"
 #include "../gpu_menu.h"
 
 /* (the Win32 shim's, runtime/linux/include/windows.h, whose BOOL is not Objective-C's) */
@@ -147,13 +148,11 @@ static void vpad_attach(void) {
     d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     d.naxes = SDL_GAMEPAD_AXIS_COUNT;
     d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    d.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) | (1u << SDL_GAMEPAD_AXIS_LEFTY) |
-                  (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) | (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-    d.button_mask = (1u << SDL_GAMEPAD_BUTTON_SOUTH) | (1u << SDL_GAMEPAD_BUTTON_EAST) | (1u << SDL_GAMEPAD_BUTTON_WEST) |
-                    (1u << SDL_GAMEPAD_BUTTON_NORTH) | (1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) |
-                    (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) | (1u << SDL_GAMEPAD_BUTTON_START) | (1u << SDL_GAMEPAD_BUTTON_BACK) |
-                    (1u << SDL_GAMEPAD_BUTTON_DPAD_UP) | (1u << SDL_GAMEPAD_BUTTON_DPAD_DOWN) |
-                    (1u << SDL_GAMEPAD_BUTTON_DPAD_LEFT) | (1u << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    /* Every axis and button declared: SDL numbers a virtual pad's declared ones in order (its mapping), so with a
+     * partial mask button n is not SDL_GAMEPAD_BUTTON n - R came out as D-pad left (a taunt) and the shield trigger as
+     * nothing. With all of them, the numbers vpad_button / vpad_axis send are the gamepad's own. */
+    d.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+    d.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
     d.name = "Touch controls";
     vpad_id = SDL_AttachVirtualJoystick(&d);
     vpad = vpad_id ? SDL_OpenJoystick(vpad_id) : NULL;
@@ -195,6 +194,23 @@ enum { NO_AXIS = -1 };
     NSMapTable<UITouch *, NSNumber *> *held;   /* touch -> button index */
     int pressed[8];
     CFTimeInterval corner_tapped;   /* when the top left corner was last tapped (a second tap soon after: the menu) */
+    BOOL buttons_off;               /* another controller plays: the buttons and stick hidden, the corner still listens */
+}
+
+/* The buttons and stick shown or not (another controller connected); the corner's double tap works either way. */
+- (void)showButtons:(BOOL)on {
+    if (buttons_off == !on) return;
+    buttons_off = !on;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (int i = 0; i < 8; i++) if (button_layers[i]) button_layers[i].hidden = !on;
+    if (!on) {   /* (let go of whatever was held) */
+        for (int i = 0; i < nbuttons; i++) [self set:i down:0];
+        [held removeAllObjects];
+        if (stick_touch) { stick_touch = nil; vpad_axis(SDL_GAMEPAD_AXIS_LEFTX, 0); vpad_axis(SDL_GAMEPAD_AXIS_LEFTY, 0); }
+        stick_base.hidden = stick_knob.hidden = YES;
+    }
+    [CATransaction commit];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -246,6 +262,7 @@ enum { NO_AXIS = -1 };
             t.contentsScale = UIScreen.mainScreen.scale;
             t.frame = CGRectMake(-buttons[i].r, -16, 2 * buttons[i].r, 34);
             [button_layers[i] addSublayer:t];
+            button_layers[i].hidden = buttons_off;
         }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -304,6 +321,7 @@ enum { NO_AXIS = -1 };
             else corner_tapped = t.timestamp;
             continue;
         }
+        if (buttons_off) continue;
         int b = [self buttonAt:p];
         if (b >= 0) { [held setObject:@(b) forKey:t]; [self set:b down:1]; continue; }
         if (!stick_touch && p.x < self.bounds.size.width * 0.45) {
@@ -357,7 +375,7 @@ static void controls_update(void) {
     int want = !other_pad() || menu_is_open();
     if (!controls || want == shown) return;
     shown = want;
-    controls.hidden = !want;
+    [controls showButtons:want];   /* (the view itself stays: its top left corner opens the menu with a controller too) */
 }
 
 /* ---- start-up and the event loop ------------------------------------------------------------ */
@@ -402,6 +420,7 @@ int rt_window_init(void) {
         [top addSubview:controls];
     }
     vpad_attach();
+    ios_account_start();   /* (a session kept from before: the lobby ticket fetched and kept fresh) */
     SDL_ShowWindow(window);
     note_size();
     note_refresh();

@@ -90,7 +90,7 @@ FRAMEWORKS = ("SDL3", "Metal", "QuartzCore", "AppKit", "Foundation", "CoreFounda
 # iOS port: runtime/ios/window.m instead of macos/window.m; UIKit instead of AppKit and IOKit
 IOS_LEFT_OUT = ("window.m",)
 if IOS:
-    FRAMEWORKS = ("SDL3", "Metal", "QuartzCore", "UIKit", "Foundation", "CoreFoundation", "CoreGraphics")
+    FRAMEWORKS = ("SDL3", "Metal", "QuartzCore", "UIKit", "Foundation", "CoreFoundation", "CoreGraphics", "AuthenticationServices")
 # --game-dll (tools/game_dll.py): the game's modules in LIBRARY, which the program's runtime, compiled to
 # (game_dll.DEFINE), loads. Then a guest C++ exception the runtime throws (linux/eh.cpp) is caught by a
 # landing site in the library, and on arm64 the type_info of a type with hidden visibility is matched by

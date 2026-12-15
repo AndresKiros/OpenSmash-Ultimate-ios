@@ -2366,6 +2366,17 @@ static void ios_paths(int argc, char **argv, const char **dir, int *options) {
     static char ios_ticket[PATH_MAX + 32];
     snprintf(ios_ticket, sizeof ios_ticket, "%s/online_pass.txt", ios_docs);
     if (!getenv("SSBU_ONLINE_TICKET_FILE")) setenv("SSBU_ONLINE_TICKET_FILE", ios_ticket, 1);
+    /* (no online_server.txt yet: the official lobby, "auto", as the installers write it on a computer - without the file
+     * the game is online with no lobby, and Online sends the player straight back) */
+    char server[PATH_MAX + 48];
+    snprintf(server, sizeof server, "%s/config", ios_docs);
+    mkdir(server, 0755);
+    snprintf(server, sizeof server, "%s/config/online_server.txt", ios_docs);
+    struct stat sst;
+    if (stat(server, &sst)) {
+        FILE *sf = fopen(server, "w");
+        if (sf) { fputs("# the lobby: auto = the official one (written by the iOS app at its first start)\nauto\n", sf); fclose(sf); }
+    }
     if (argc >= 2 && argv[1][0] != '-') return;
     struct stat st;
     snprintf(ios_modules, sizeof ios_modules, "%s/dump/modules", ios_docs);

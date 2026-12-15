@@ -27,6 +27,9 @@
 #include "host.h"
 #include "config_folder.h"
 #include "display.h"
+#if defined(SSBU_IOS) && SSBU_IOS
+#include "ios/account.h"
+#endif
 #include "gpu_menu.h"
 #include "gpu_news.h"
 #include "audio.h"
@@ -236,7 +239,7 @@ enum {
     R_LOBBY, R_MATCH_FIND, R_MATCH_CANCEL, R_ROOMS,
     R_UI_LANGUAGE, R_LANGUAGE, R_VOLUME, R_UW_ONLINE, R_OPEN_LOGS, R_RESTART, R_QUIT, R_REMAP_BACK, R_MODS_STATE, R_MOD_CODE, R_MODS_OFF, R_LAN_ROOMS,
     R_KEYS, R_KEYS_BACK, R_KEYS_RESET, R_RENDERER, R_ROOMS_PREV, R_ROOMS_NEXT, R_ROOMS_GAME_PAGE, R_RUNAHEAD, R_NET_ROLLBACK, R_NET_DELAY, R_NET_REGION,
-    R_FRAMERATE, R_MOTION,
+    R_FRAMERATE, R_MOTION, R_ACCOUNT,
     R_PADSEL_FIRST = 300, /* + the controller's place (PAD_SLOTS at most): opens its settings */
     R_REMAP_FIRST = 100,  /* + console button */
     R_MOD_FIRST = 200,    /* + the mod's place in mods.json (MENU_MODS at most) */
@@ -1412,6 +1415,12 @@ static void build(void)
         } /* (a refusal's what-differs, the room's players) */
         snprintf(r->value, sizeof r->value, "%.110s", status[0] ? status : net_configured() ? "connecting..."
                                                                                             : "offline");
+#if defined(SSBU_IOS) && SSBU_IOS
+        r = add(R_ACCOUNT, K_ACTION, W_NOW, "Account",
+                "The official lobbies let in only a signed-in OpenSmash account. A or tap: sign in (the accounts page opens; "
+                "Discord or e-mail), or sign in again. The game keeps the session and renews its lobby pass by itself.");
+        snprintf(r->value, sizeof r->value, "%.110s", ios_account_status());
+#endif
 #ifdef _WIN32
         char share[12];
         if (net_share_code(share))
@@ -2396,6 +2405,11 @@ static void action(const Row *row)
     case R_QUIT:
         confirm = row->id;
         break;
+#if defined(SSBU_IOS) && SSBU_IOS
+    case R_ACCOUNT:
+        ios_account_sign_in();
+        break;
+#endif
 #ifdef _WIN32
     case R_OPEN_LOGS:
     { /* Explorer on build\ with play.log selected (the launcher writes it; the game runs in the project's folder) */
