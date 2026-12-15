@@ -112,6 +112,13 @@ HLE_WRAP(7101a1c070) {
         fprintf(stderr, "[mastery] select panel: row %d (fighter %016llx): the game's %u -> %s%lld\n", row, (unsigned long long)chara,
                 ld32(vals + 16), shown ? "" : "--- ", shown ? pts : 0);
     }
-    c->x[1] = (u64)(uintptr_t)mine;
+    /* (the copy goes to the guest's stack, below its frame, for the call: a host pointer is a guest address only where
+     * the guest's memory is at host address 0 - Windows, Linux - and the iOS port's window is elsewhere: the setter read
+     * outside the guest's memory and the Online select crashed there) */
+    u64 sp = c->sp, at = (sp - sizeof mine) & ~15ull;
+    for (int i = 0; i < 8; i++) st32(at + 4ull * (u64)i, mine[i]);
+    c->sp = at;
+    c->x[1] = at;
     f_7101a1c070_orig(c);
+    c->sp = sp;
 }
