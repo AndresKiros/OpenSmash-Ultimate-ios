@@ -2487,7 +2487,15 @@ static void texture_index_add(Texture *t) {
  * them, as Direct3D gives them - widened to 32 bits a channel where narrower (no float format has
  * their bits). Depth from guest memory is 32-bit float: Metal has no 24-bit depth to upload, and a
  * float format is one a comparing (shadow) sampler takes. */
-enum { CONV_NONE, CONV_R24, CONV_R16_UNORM, CONV_RGBA4, CONV_U8, CONV_S8, CONV_U16, CONV_S16 };
+enum { CONV_NONE, CONV_R24, CONV_R16_UNORM, CONV_RGBA4, CONV_U8, CONV_S8, CONV_U16, CONV_S16,
+       /* BCn decoded on the way in, for a GPU without them (an iPhone's: supportsBCTextureCompression): its
+        * 4x4 blocks become texels of the format texture_format names (bc_texel_bytes each) */
+       CONV_BC1, CONV_BC2, CONV_BC3, CONV_BC4U, CONV_BC4S, CONV_BC5U, CONV_BC5S, CONV_BC6U, CONV_BC6S, CONV_BC7 };
+#define CONV_IS_BC(c) ((c) >= CONV_BC1 && (c) <= CONV_BC7)
+#define BCDEC_IMPLEMENTATION
+#define BCDEC_BC4BC5_PRECISE   /* (signed BC4/BC5 too) */
+#define BCDEC_STATIC
+#include "../../third_party/bcdec/bcdec.h"   /* (iOrange/bcdec, MIT or public domain: third_party/bcdec/LICENSE) */
 typedef struct Kept { MTLPixelFormat format; u8 conv, channels, integer; } Kept;
 /* ASTC (gpu_texture.h's DXGI_ASTC), as Metal's: Apple's GPUs read every LDR block size. */
 static MTLPixelFormat astc_format(DXGI_FORMAT f) {
@@ -2506,8 +2514,34 @@ static MTLPixelFormat astc_format(DXGI_FORMAT f) {
     return MTLPixelFormatInvalid;
 }
 
+static int bc_native = -1;   /* the GPU reads BCn (every Mac with Apple silicon; no iPhone) */
+static Kept bc_decoded(DXGI_FORMAT f) {   /* what a BCn format is kept as where the GPU cannot read it */
+    switch (f) {
+    case DXGI_FORMAT_BC1_UNORM: return (Kept){MTLPixelFormatRGBA8Unorm, CONV_BC1, 0, 0};
+    case DXGI_FORMAT_BC1_UNORM_SRGB: return (Kept){MTLPixelFormatRGBA8Unorm_sRGB, CONV_BC1, 0, 0};
+    case DXGI_FORMAT_BC2_UNORM: return (Kept){MTLPixelFormatRGBA8Unorm, CONV_BC2, 0, 0};
+    case DXGI_FORMAT_BC2_UNORM_SRGB: return (Kept){MTLPixelFormatRGBA8Unorm_sRGB, CONV_BC2, 0, 0};
+    case DXGI_FORMAT_BC3_UNORM: return (Kept){MTLPixelFormatRGBA8Unorm, CONV_BC3, 0, 0};
+    case DXGI_FORMAT_BC3_UNORM_SRGB: return (Kept){MTLPixelFormatRGBA8Unorm_sRGB, CONV_BC3, 0, 0};
+    case DXGI_FORMAT_BC4_UNORM: return (Kept){MTLPixelFormatR8Unorm, CONV_BC4U, 0, 0};
+    case DXGI_FORMAT_BC4_SNORM: return (Kept){MTLPixelFormatR8Snorm, CONV_BC4S, 0, 0};
+    case DXGI_FORMAT_BC5_UNORM: return (Kept){MTLPixelFormatRG8Unorm, CONV_BC5U, 0, 0};
+    case DXGI_FORMAT_BC5_SNORM: return (Kept){MTLPixelFormatRG8Snorm, CONV_BC5S, 0, 0};
+    case DXGI_FORMAT_BC6H_UF16: return (Kept){MTLPixelFormatRGBA16Float, CONV_BC6U, 0, 0};
+    case DXGI_FORMAT_BC6H_SF16: return (Kept){MTLPixelFormatRGBA16Float, CONV_BC6S, 0, 0};
+    case DXGI_FORMAT_BC7_UNORM: return (Kept){MTLPixelFormatRGBA8Unorm, CONV_BC7, 0, 0};
+    case DXGI_FORMAT_BC7_UNORM_SRGB: return (Kept){MTLPixelFormatRGBA8Unorm_sRGB, CONV_BC7, 0, 0};
+    default: return (Kept){MTLPixelFormatInvalid, 0, 0, 0};
+    }
+}
+
 static Kept texture_format(DXGI_FORMAT f) {
     if (DXGI_IS_ASTC(f)) return (Kept){astc_format(f), 0, 0, 0};
+    if (bc_native < 0) {
+        bc_native = dev.supportsBCTextureCompression ? 1 : 0;
+        if (!bc_native) fprintf(stderr, "[gfx] %s reads no BC textures: they are decoded as they are uploaded\n", dev.name.UTF8String);
+    }
+    if (!bc_native) { Kept k = bc_decoded(f); if (k.format != MTLPixelFormatInvalid) return k; }
     switch (f) {
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return (Kept){MTLPixelFormatRGBA32Float, 0, 0, 0};
     case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT: return (Kept){MTLPixelFormatRGBA32Float, 0, 0, 1};
@@ -2591,6 +2625,40 @@ static u32 kept_bytes(const Kept *k, u32 bytes) {   /* bytes a block takes as ke
     return k->conv == CONV_R16_UNORM ? 4 : k->channels ? 4u * k->channels : bytes;
 }
 
+/* (BCn decoded) Bytes a texel takes as kept. */
+static u32 bc_texel_bytes(int conv) {
+    return conv == CONV_BC4U || conv == CONV_BC4S ? 1 : conv == CONV_BC5U || conv == CONV_BC5S ? 2 : conv == CONV_BC6U || conv == CONV_BC6S ? 8 : 4;
+}
+
+/* (BCn decoded) bw x bh blocks (rows of blocks, as texture_read gives them) into texels, rows of bw * 4 texels:
+ * dst holds bw * 4 * bc_texel_bytes * bh * 4 bytes. */
+static void decode_bc(int conv, const u8 *src, u8 *dst, u32 bw, u32 bh, u32 block_bytes) {
+    u32 tb = bc_texel_bytes(conv), pitch = bw * 4 * tb;
+    for (u32 by = 0; by < bh; by++)
+        for (u32 bx = 0; bx < bw; bx++) {
+            const u8 *b = src + ((size_t)by * bw + bx) * block_bytes;
+            u8 *o = dst + (size_t)by * 4 * pitch + (size_t)bx * 4 * tb;
+            switch (conv) {
+            case CONV_BC1: bcdec_bc1(b, o, (int)pitch); break;
+            case CONV_BC2: bcdec_bc2(b, o, (int)pitch); break;
+            case CONV_BC3: bcdec_bc3(b, o, (int)pitch); break;
+            case CONV_BC4U: case CONV_BC4S: bcdec_bc4(b, o, (int)pitch, conv == CONV_BC4S); break;
+            case CONV_BC5U: case CONV_BC5S: bcdec_bc5(b, o, (int)pitch, conv == CONV_BC5S); break;
+            case CONV_BC7: bcdec_bc7(b, o, (int)pitch); break;
+            case CONV_BC6U: case CONV_BC6S: {   /* (bcdec gives RGB halves: Metal has no such format, so RGBA, alpha 1) */
+                u16 rgb[16 * 3];
+                bcdec_bc6h_half(b, rgb, 4 * 3, conv == CONV_BC6S);
+                for (u32 y = 0; y < 4; y++)
+                    for (u32 x = 0; x < 4; x++) {
+                        u16 *t = (u16 *)(void *)(o + (size_t)y * pitch + (size_t)x * 8);
+                        t[0] = rgb[(y * 4 + x) * 3]; t[1] = rgb[(y * 4 + x) * 3 + 1]; t[2] = rgb[(y * 4 + x) * 3 + 2]; t[3] = 0x3C00;
+                    }
+                break;
+            }
+            }
+        }
+}
+
 /* Textures standing in for none (a header the renderer cannot read, a type no view gives): zeros
  * of each type a shader declares, as Direct3D reads an empty slot (a single float channel for
  * shadow slots, which compare with it). */
@@ -2670,10 +2738,16 @@ static id<MTLTexture> upload_texture(const TextureDesc *d, u64 g, const Kept *k,
         size_t n = (size_t)bw * rows * d->depth;
         u8 *buf = malloc(n * d->bytes + 64);
         texture_read_3d(d, g, buf);
-        Alloc a = arena((u32)(n * kb));
-        convert_texels(k, buf, a.cpu, n, d->bytes);
+        u32 row = bw * kb, image_rows = rows;
+        if (CONV_IS_BC(k->conv)) { row = bw * 4 * bc_texel_bytes(k->conv); image_rows = rows * 4; }
+        Alloc a = arena((u32)((size_t)row * image_rows * d->depth));
+        if (CONV_IS_BC(k->conv))
+            for (u32 z = 0; z < d->depth; z++)
+                decode_bc(k->conv, buf + (size_t)z * bw * rows * d->bytes, a.cpu + (size_t)z * row * image_rows, bw, rows, d->bytes);
+        else convert_texels(k, buf, a.cpu, n, d->bytes);
         free(buf);
-        [uploads() copyFromBuffer:a.b->buf sourceOffset:a.off sourceBytesPerRow:bw * kb sourceBytesPerImage:(NSUInteger)bw * kb * rows
+        n = (size_t)row * image_rows * d->depth / kb;   /* (for the statistics below) */
+        [uploads() copyFromBuffer:a.b->buf sourceOffset:a.off sourceBytesPerRow:row sourceBytesPerImage:(NSUInteger)row * image_rows
                        sourceSize:MTLSizeMake(d->width, d->height, d->depth) toTexture:tex destinationSlice:0 destinationLevel:0
                 destinationOrigin:MTLOriginMake(0, 0, 0)];
         gfx_stat_upload_bytes += n * kb;
@@ -2690,13 +2764,16 @@ static id<MTLTexture> upload_texture(const TextureDesc *d, u64 g, const Kept *k,
             if (bytes > cap) { free(buf); buf = malloc(cap = bytes); }
             texture_read(d, g, layer, l, buf);
             if (td.height == 1 && h > 1) { bh = 1; n = bw; h = 1; }
-            Alloc a = arena((u32)(n * kb));
-            convert_texels(k, buf, a.cpu, n, d->bytes);
-            [uploads() copyFromBuffer:a.b->buf sourceOffset:a.off sourceBytesPerRow:(NSUInteger)bw * kb sourceBytesPerImage:(NSUInteger)bw * kb * bh
+            size_t row = (size_t)bw * kb, image_rows = bh;
+            if (CONV_IS_BC(k->conv)) { row = (size_t)bw * 4 * bc_texel_bytes(k->conv); image_rows = (size_t)bh * 4; }
+            Alloc a = arena((u32)(row * image_rows));
+            if (CONV_IS_BC(k->conv)) decode_bc(k->conv, buf, a.cpu, bw, bh, d->bytes);
+            else convert_texels(k, buf, a.cpu, n, d->bytes);
+            [uploads() copyFromBuffer:a.b->buf sourceOffset:a.off sourceBytesPerRow:row sourceBytesPerImage:row * image_rows
                            sourceSize:MTLSizeMake(w, h, 1) toTexture:tex destinationSlice:layer destinationLevel:l
                     destinationOrigin:MTLOriginMake(0, 0, 0)];
-            gfx_stat_upload_bytes += n * kb;
-            gfx_stat_upload_kind[3] += n * kb;
+            gfx_stat_upload_bytes += row * image_rows;
+            gfx_stat_upload_kind[3] += row * image_rows;
         }
     free(buf);
     return tex;
