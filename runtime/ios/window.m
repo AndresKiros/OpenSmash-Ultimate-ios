@@ -16,8 +16,8 @@
  *                   console's positions (hle_pad.c's positional layout)
  *   above it        ZR (shield) and R (grab)
  *   top centre      + (pause / menus)
- *   top left corner a double tap opens the settings menu (gpu_menu.c), as Esc or a controller's
- *                   Home button does; touches there never move the stick
+ *   top left corner a double tap opens the settings menu (gpu_menu.c), and closes it again, as Esc
+ *                   or a controller's Home button does; touches there never move the stick
  * They hide while a controller other than the virtual one is connected, and come back when it
  * goes. Touches also drive the settings menu (gpu_menu.c) while it is open: a tap is a click.
  *
@@ -314,13 +314,13 @@ enum { NO_AXIS = -1 };
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     for (UITouch *t in touches) {
-        if ([self menuTouch:t began:YES]) continue;
         CGPoint p = [t locationInView:self];
-        if ([self inCorner:p]) {
-            if (t.timestamp - corner_tapped < 0.35) { corner_tapped = 0; menu_key(MENU_KEY_ESC); }
-            else corner_tapped = t.timestamp;
-            continue;
+        if ([self inCorner:p]) {   /* (a double tap: the menu opened, or closed when it is open - Esc either way) */
+            if (t.timestamp - corner_tapped < 0.35) { corner_tapped = 0; menu_key(MENU_KEY_ESC); continue; }
+            corner_tapped = t.timestamp;
+            if (!menu_is_open()) continue;   /* (with the menu open a single tap is still a click there) */
         }
+        if ([self menuTouch:t began:YES]) continue;
         if (buttons_off) continue;
         int b = [self buttonAt:p];
         if (b >= 0) { [held setObject:@(b) forKey:t]; [self set:b down:1]; continue; }
