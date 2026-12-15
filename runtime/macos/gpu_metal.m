@@ -4829,6 +4829,13 @@ static WINDOWS_BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
         layer = (__bridge CAMetalLayer *)rt_metal_layer();
         dev = layer.device ? layer.device : MTLCreateSystemDefaultDevice();
         if (!dev) { fprintf(stderr, "[gfx] no Metal device\n"); return TRUE; }
+#if TARGET_OS_SIMULATOR
+        /* (iOS port: the Simulator's GPU does not report Metal 3 but passes GPU addresses
+         * through to the Mac's, which has it: try it rather than draw nothing) */
+        if (![dev supportsFamily:MTLGPUFamilyMetal3])
+            fprintf(stderr, "[gfx] %s does not report Metal 3 (the iOS Simulator): drawing anyway\n", dev.name.UTF8String);
+        else
+#endif
         if (![dev supportsFamily:MTLGPUFamilyMetal3]) {   /* (GPU addresses for the shaders' buffers) */
             fprintf(stderr, "[gfx] %s is not a Metal 3 GPU: the renderer needs one (Apple silicon)\n", dev.name.UTF8String);
             return TRUE;

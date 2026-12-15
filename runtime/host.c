@@ -2143,6 +2143,9 @@ u64 rt_module_clone(const char *donor, const char *name, GuestFn ***code_out, Gu
     u64 slot_size = 1ull << SLOT_SHIFT, base = ((end + slot_size - 1) & ~(slot_size - 1)) + slot_size;
     u64 size = (d->image_size + slot_size - 1) & ~(slot_size - 1);
     if ((base + size - SLOT_BASE) >> SLOT_SHIFT > SLOT_COUNT) { ReleaseSRWLockExclusive(&lock); return 0; }
+#if defined(SSBU_IOS) && SSBU_IOS
+    if (base + size > NATIVE_BASE) { ReleaseSRWLockExclusive(&lock); return 0; }   /* (iOS: the heap follows the native area closely) */
+#endif
     for (u64 a = base; a < base + size; a += slot_size)
         if (slot_module[(a - SLOT_BASE) >> SLOT_SHIFT]) { ReleaseSRWLockExclusive(&lock); return 0; }
     VirtualAlloc(G2H(base), size, MEM_RESERVE, PAGE_NOACCESS);

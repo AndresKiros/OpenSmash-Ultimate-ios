@@ -49,6 +49,7 @@ sys.path.insert(1, os.path.dirname(HERE))         # a script's folder off sys.pa
 from toolchain import (AR, CFLAGS, CLANG, CODESIGN, CXXFLAGS, IOS, MIN_IOS, MIN_MACOS, NM, REPO, RUNTIME, SDL3_DIR,  # noqa: E402
                        SDL3_FRAMEWORK, TARGET, compile_command, run, wrapped)
 import game_dll  # noqa: E402
+import ios_patches  # noqa: E402
 import localization  # noqa: E402
 import ladder  # noqa: E402
 import progress  # noqa: E402
@@ -315,6 +316,8 @@ def game_jobs():
                 os.remove(os.path.join(out_dir, n))
         for fname, insns, biggest in rows:
             src = os.path.join(src_dir, fname)
+            if IOS:   # (iOS port: a patched copy of the few files tools/mac/ios_patches.py changes)
+                src = ios_patches.source(_name, src_dir, fname, OUT)
             obj = os.path.join(out_dir, fname[:-2] + ".o")
             key = os.path.relpath(obj, OBJ)
             ident = source_id(src)

@@ -430,8 +430,39 @@ static void unmap_range(u64 base, u64 size) {
 
 /* (also from the loader, outside system calls: the lock keeps QueryMemory's search off a
  * half-moved table) */
+#if defined(SSBU_IOS) && SSBU_IOS
+/* (iOS port, measuring: the lowest and highest guest address each area has had mapped, logged as
+ * they move by 64 MiB or more - to see how small the guest window can be) */
+static void ios_memuse(u64 base, u64 size, u32 state) {
+    static const struct { u64 lo, hi; const char *what; } area[] = {
+        {ALIAS_BASE, ALIAS_BASE + ALIAS_SIZE, "alias"}, {0x7000000000ull, NATIVE_BASE, "modules"}, {NATIVE_BASE, HEAP_BASE, "native"},
+        {HEAP_BASE, HEAP_BASE + HEAP_LIMIT, "heap"}, {STACK_BASE, KERNEL_BASE, "stack"}, {KERNEL_BASE, SHARED_BASE, "thread-local"},
+        {SHARED_BASE, IOS_GUEST_HI, "shared"}};
+    static u64 lo[8], hi[8];
+    for (u32 i = 0; i < sizeof area / sizeof *area; i++) {
+        if (base < area[i].lo || base >= area[i].hi) continue;
+        u64 end = base + size;
+        if (i == 0 || i == 4) {   /* (alias and stack: every mapping, with the running total) */
+            static u64 total[8];
+            total[i] += size;
+            fprintf(stderr, "[memmap] %s %#llx +%#llx (total %llu MiB)\n", area[i].what, base, size, total[i] >> 20);
+        }
+        int moved = !hi[i] || base + (64ull << 20) <= lo[i] || end >= hi[i] + (64ull << 20);
+        if (!hi[i] || base < lo[i]) lo[i] = base;
+        if (end > hi[i]) hi[i] = end;
+        if (moved) fprintf(stderr, "[memuse] %s: [%#llx, %#llx) = %llu MiB span (last: %#llx +%#llx, state %#x)\n", area[i].what, lo[i], hi[i],
+                           (hi[i] - lo[i]) >> 20, base, size, state);
+        return;
+    }
+    fprintf(stderr, "[memuse] outside every area: %#llx +%#llx (state %#x)\n", base, size, state);
+}
+#endif
+
 void kernel_add_region(u64 base, u64 size, u32 state, u32 perm) {
     if (!size) return;
+#if defined(SSBU_IOS) && SSBU_IOS
+    ios_memuse(base, size, state);
+#endif
     EnterCriticalSection(&klock);
     if (!merges(state)) insert_region(base, size, state, perm);
     else {

@@ -6,6 +6,9 @@
 
 /* ---- guest address space ---------------------------------------------------------
  * Everything the guest can see lives below 2^39, as on the console. */
+#if defined(SSBU_IOS) && SSBU_IOS
+#include "ios/ios_layout.h"   /* (iOS port: the same areas packed into a window an iPhone app can reserve) */
+#else
 #define NATIVE_BASE  0x7300000000ull   /* guest addresses standing for native functions */
 #define HEAP_BASE    0x7400000000ull   /* svcSetHeapSize */
 #define HEAP_LIMIT   0x200000000ull
@@ -15,11 +18,6 @@
 #define STACK_SIZE   0x80000000ull
 #define KERNEL_BASE  0x7780000000ull   /* thread-local regions */
 #define SHARED_BASE  0x7800000000ull   /* memory system services share with the game (fonts) */
-#if defined(SSBU_IOS) && SSBU_IOS
-#include "ios/ios_layout.h"   /* (iOS port: only the window the runtime backs) */
-#define ASPACE_BASE  IOS_GUEST_LO
-#define ASPACE_SIZE  (IOS_GUEST_HI - IOS_GUEST_LO)
-#else
 #define ASPACE_BASE  0x8000000ull
 #define ASPACE_SIZE  0x7FF8000000ull
 #endif

@@ -373,7 +373,7 @@ static int camera_search(u64 out[CAMERA_MAX]) {
     static u8 buf[1 << 20];
     u8 *base = P(u8, 0);
     MEMORY_BASIC_INFORMATION mi;
-    for (u8 *a = base + 0x6000000000ull; a < base + 0x7000000000ull; a = (u8 *)mi.BaseAddress + mi.RegionSize) {
+    for (u8 *a = base + ALIAS_BASE; a < base + ALIAS_BASE + ALIAS_SIZE; a = (u8 *)mi.BaseAddress + mi.RegionSize) {
         if (!VirtualQuery(a, &mi, sizeof mi)) break;
         if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)))
             continue;
@@ -599,6 +599,9 @@ int news_url_ok(const char *url) {
     return 1;
 }
 
+#if defined(SSBU_IOS) && SSBU_IOS
+#include <SDL3/SDL_misc.h>
+#endif
 int news_open_url(const char *url) {
     if (!news_url_ok(url)) return 0;
     fprintf(stderr, "[news] opening %s\n", url);
@@ -614,6 +617,8 @@ int news_open_url(const char *url) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return 1;
+#elif defined(SSBU_IOS) && SSBU_IOS
+    return SDL_OpenURL(url);   /* (iOS port: no shell; UIKit opens it) */
 #else
     char cmd[400];
 #ifdef __APPLE__
